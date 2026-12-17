@@ -3,6 +3,7 @@
 const AWS = require('aws-sdk');
 const Sharp = require('sharp');
 const fs = require('fs')
+const { lightImage } = require('./light');
 
 const S3 = new AWS.S3({ signatureVersion: 'v4' });
 
@@ -23,6 +24,7 @@ const FIT_OPTIONS = [
     'inside',   // Preserving aspect ratio, resize the image to be as large as possible while ensuring its dimensions are less than or equal to both those specified.
     'outside',  // Preserving aspect ratio, resize the image to be as small as possible while ensuring its dimensions are greater than or equal to both those specified.
     'shadow',   // Unrealted to aspect ratio. This one adds a drop shadow to a PNG image.
+    'light',    // Never enlarged, aspect kept, re-encoded light (opaque → mozjpeg JPEG, alpha → palette PNG). See light.js.
 ];
 
 // /c is a reserved path for precomputed images. requests to /c will not use this lambda function and will be redirected to s3 directly. 
@@ -195,6 +197,7 @@ exports.handler = async (event) => {
 
     let result;
     let newPath;
+    let contentType = originalImageMime;
     try {
         if (fit === 'shadow') {
             // create a new image with white shadow. The original script is:
@@ -212,6 +215,13 @@ exports.handler = async (event) => {
             })
             result = fs.readFileSync(filepath)
             newPath = `shadowed/${path}`
+        } else if (fit === 'light') {
+            const light = await lightImage(originalImage.Body, originalImageMime, width, height);
+            // Nothing lighter to make (a GIF already inside the box): the original is the light copy.
+            if (!light) return getCachedRedirect(filename);
+            result = light.buffer;
+            contentType = light.mime;
+            newPath = path;
         } else {
             if (originalImageMime === 'image/gif') {
                 // Handle GIF resizing to preserve animation
@@ -232,7 +242,7 @@ exports.handler = async (event) => {
         await S3.putObject({
             Body: result,
             Bucket: BUCKET,
-            ContentType: originalImageMime,
+            ContentType: contentType,
             Key: newPath,
             CacheControl: DEFAULT_CACHE_HEADER
         }).promise();
